@@ -17,9 +17,13 @@ import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { TestColorTheme } from '../../../../../platform/theme/test/common/testThemeService.js';
+import { createColorStyleElement, getColorStyleContent, getStandardColors } from '../../browser/terminalIcon.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { CodeDataTransfers } from '../../../../../platform/dnd/browser/dnd.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { TerminalInputSerializer } from '../../browser/terminalEditorSerializer.js';
+import { TerminalEditorInput } from '../../browser/terminalEditorInput.js';
 import { ResultKind } from '../../../../../platform/keybinding/common/keybindingResolver.js';
 import { IQuickInputHideEvent, IQuickInputService, IQuickPick, IQuickPickDidAcceptEvent, IQuickPickItem, QuickInputHideReason } from '../../../../../platform/quickinput/common/quickInput.js';
 import { TerminalCapability, type ICwdDetectionCapability } from '../../../../../platform/terminal/common/capabilities/capabilities.js';
@@ -30,7 +34,7 @@ import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../../platf
 import { IWorkspaceTrustRequestService } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { Workspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 import { IViewDescriptorService } from '../../../../common/views.js';
-import { ITerminalConfigurationService, ITerminalInstance, ITerminalInstanceService, ITerminalService } from '../../browser/terminal.js';
+import { ITerminalConfigurationService, ITerminalEditorService, ITerminalInstance, ITerminalInstanceService, ITerminalService } from '../../browser/terminal.js';
 import { TerminalConfigurationService } from '../../browser/terminalConfigurationService.js';
 import { parseExitResult, TerminalInstance, TerminalLabelComputer } from '../../browser/terminalInstance.js';
 import { TerminalIconPicker } from '../../browser/terminalIconPicker.js';
@@ -216,6 +220,28 @@ suite('Workbench - TerminalInstance', () => {
 			return instance;
 		}
 
+		test('serializes the terminal ID when restoring an editor terminal', () => {
+			const serializer = new TerminalInputSerializer(upcastPartial<ITerminalEditorService>({}));
+			const input = upcastPartial<TerminalEditorInput>({
+				terminalInstance: upcastPartial<ITerminalInstance>({
+					instanceId: 42, persistentProcessId: 1, shouldPersist: true, shellLaunchConfig: {}, shellIntegrationNonce: 'test'
+				})
+			});
+			const serialized = serializer.serialize(input);
+			ok(serialized);
+			strictEqual(JSON.parse(serialized).terminalId, 42);
+		});
+
+		test('restores the original terminal ID from attachment details', async () => {
+			const instantiationService = createTerminalInstantiationService();
+			const originalId = 987654;
+			const restored = store.add(instantiationService.createInstance(TerminalInstance, terminalShellTypeContextKey, {
+				attachPersistentProcess: { id: 1, pid: 1, title: 'test', titleSource: TitleEventSource.Process, cwd: '', terminalId: originalId, shellIntegrationNonce: 'test' }
+			}));
+			const next = store.add(instantiationService.createInstance(TerminalInstance, terminalShellTypeContextKey, {}));
+			deepStrictEqual({ restored: restored.instanceId, next: next.instanceId > originalId }, { restored: originalId, next: true });
+		});
+
 		function dispatchFileDrop(container: HTMLElement): void {
 			const dataTransfer = new DataTransfer();
 			dataTransfer.setData(CodeDataTransfers.FILES, JSON.stringify(['/test/file.txt']));
@@ -231,6 +257,41 @@ suite('Workbench - TerminalInstance', () => {
 				reset: null,
 				icon: defaultIcon,
 				color: 'terminal.ansiRed',
+			});
+		});
+
+		test('resolves ANSI color aliases and preserves explicit color IDs', async () => {
+			const instance = await createTerminalInstance();
+			const colors = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white', 'RED', 'Blue', 'brightBlack', 'brightRed', 'brightGreen', 'brightYellow', 'brightBlue', 'brightMagenta', 'brightCyan', 'brightWhite', 'BRIGHTBLUE', 'terminal.ansiBrightRed', 'terminal.ansiBlue', 'editorWarning.foreground'];
+			const results: { result: string | undefined; storedColor: string | undefined }[] = [];
+			for (const color of colors) {
+				const result = await instance.changeColor(color);
+				results.push({ result, storedColor: instance.shellLaunchConfig.color });
+			}
+			deepStrictEqual(results, [
+				'terminal.ansiBlack', 'terminal.ansiRed', 'terminal.ansiGreen', 'terminal.ansiYellow',
+				'terminal.ansiBlue', 'terminal.ansiMagenta', 'terminal.ansiCyan', 'terminal.ansiWhite',
+				'terminal.ansiRed', 'terminal.ansiBlue', 'terminal.ansiBrightBlack', 'terminal.ansiBrightRed',
+				'terminal.ansiBrightGreen', 'terminal.ansiBrightYellow', 'terminal.ansiBrightBlue', 'terminal.ansiBrightMagenta',
+				'terminal.ansiBrightCyan', 'terminal.ansiBrightWhite', 'terminal.ansiBrightBlue', 'terminal.ansiBrightRed',
+				'terminal.ansiBlue', 'editorWarning.foreground'
+			].map(color => ({ result: color, storedColor: color })));
+		});
+
+		test('includes normal and bright ANSI colors in the picker and panel, editor, and picker styles', () => {
+			const theme = new TestColorTheme({
+				'terminal.ansiRed': '#aa0000',
+				'terminal.ansiBrightRed': '#ff0000',
+				'terminal.ansiBrightBlue': '#0000ff'
+			});
+			const colorIds = ['terminal.ansiRed', 'terminal.ansiBrightRed', 'terminal.ansiBrightBlue'];
+			const styleCount = document.querySelectorAll('style').length;
+			store.add(createColorStyleElement(theme));
+			const pickerStyles = Array.from(document.querySelectorAll('style')).slice(styleCount).map(style => style.textContent).join('');
+			const styles = [getColorStyleContent(theme), getColorStyleContent(theme, true), pickerStyles];
+			deepStrictEqual({ colors: getStandardColors(theme), coverage: styles.map(style => colorIds.map(id => style.includes(`terminal-icon-${id.replace(/\./g, '_')}`))) }, {
+				colors: colorIds,
+				coverage: [[true, true, true], [true, true, true], [true, true, true]]
 			});
 		});
 

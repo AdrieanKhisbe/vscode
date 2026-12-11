@@ -193,6 +193,7 @@ export interface IRawTerminalsLayoutInfo<T> {
 
 export interface IPtyHostAttachTarget {
 	id: number;
+	terminalId?: number;
 	pid: number;
 	title: string;
 	titleSource: TitleEventSource;
@@ -590,6 +591,7 @@ export interface IShellLaunchConfig {
 	 */
 	attachPersistentProcess?: {
 		id: number;
+		terminalId?: number;
 		findRevivedId?: boolean;
 		pid: number;
 		title: string;
@@ -767,6 +769,8 @@ export interface IShellLaunchConfigDto {
  * are set internally to the terminal component, not from the outside.
  */
 export interface ITerminalProcessOptions {
+	/** The workbench terminal instance ID at launch, exposed to non-strict shell environments. */
+	terminalId?: number;
 	shellIntegration: {
 		enabled: boolean;
 		suggestEnabled: boolean;
